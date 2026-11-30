@@ -44,6 +44,11 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		"api_endpoint_env_managed": h.svc.Config.APIEndpointEnvManaged(),
 		"bragibooks_version":       version.Version,
 		"m4b_merge_version":        h.svc.Processor.ReadVersion(),
+		// The key itself is never returned: only whether one is set, whether
+		// the env var owns it, and AudiobookDB's last response to it.
+		"audiobookdb_api_key_set":         cfg.APIKey.APIKey != "",
+		"audiobookdb_api_key_env_managed": h.svc.Config.APIKeyEnvManaged(),
+		"audiobookdb_api_key_status":      h.keyStatus(),
 		// The nil (default all) vs explicit-list distinction must reach the
 		// UI: null renders every checkbox checked (the default), [] renders
 		// none checked (write nothing).
@@ -66,6 +71,17 @@ func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, settings)
+}
+
+// keyStatus reports the live AudiobookDB client's last key outcome. A handler
+// without a client (nothing configured yet) reports "unused".
+func (h *Handler) keyStatus() audiobookdb.KeyStatus {
+	if h.svc.AudiobookDB != nil {
+		if c, _ := h.svc.AudiobookDB.Load().(*audiobookdb.Client); c != nil {
+			return c.KeyStatus()
+		}
+	}
+	return audiobookdb.KeyStatus{State: audiobookdb.KeyStateUnused}
 }
 
 // generateAPIKey mints a new external-API key: 32 random bytes, exposed to
@@ -346,6 +362,15 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if chaptersPinned {
 		req.MetadataChapters = nil
+	}
+	// API_KEY_API_KEY outranks the settings stores like the pins above: the
+	// env key must stay live, so a key typed in the UI is dropped rather than
+	// swapped into the live client (where it would shadow the env key until
+	// the next restart) or persisted as if it had taken effect. GET reports
+	// audiobookdb_api_key_env_managed so the UI renders the field read-only.
+	keyEnvManaged := h.svc.Config.APIKeyEnvManaged()
+	if keyEnvManaged {
+		req.AudiobookdbAPIKey = nil
 	}
 	// Per-field write selection (#518): a PRESENT (unpinned) value is
 	// validated — an unknown field name is a 400 naming it, since the UI
@@ -666,7 +691,13 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		// frozen policy; new jobs pick up the complete saved state.
 		h.svc.Processor.ApplyConfigAndSelection(h.svc.Config.Config())
 	}
-	h.svc.AudiobookDB.Store(audiobookdb.NewClient(live.APIKey.APIKey, live.APIKey.BaseURL))
+	newClient := audiobookdb.NewClient(live.APIKey.APIKey, live.APIKey.BaseURL)
+	// A save that leaves the key unchanged keeps the last-response status
+	// the Settings page shows; a changed key starts again at "unused".
+	if prevClient, _ := h.svc.AudiobookDB.Load().(*audiobookdb.Client); prevClient != nil {
+		newClient.KeepKeyStatus(prevClient)
+	}
+	h.svc.AudiobookDB.Store(newClient)
 
 	// Scan trigger: turning the index on, or re-pointing the input root
 	// while it is on, schedules a (re)scan so the index tracks the new
@@ -708,6 +739,10 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"file_mode":                live.Processing.FileMode,
 		"metadata_fields_pinned":   fieldsPinned,
 		"metadata_chapters_pinned": chaptersPinned,
+		// Key presence and status, matching GET's shape (never the key).
+		"audiobookdb_api_key_set":         live.APIKey.APIKey != "",
+		"audiobookdb_api_key_env_managed": keyEnvManaged,
+		"audiobookdb_api_key_status":      h.keyStatus(),
 		// The invalid-profile list must reach the client from the PUT too:
 		// an engine-binary swap in this very save re-derives the list
 		// (refreshInvalidProfiles above), and the page copies it from the

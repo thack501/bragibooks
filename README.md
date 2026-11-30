@@ -167,7 +167,7 @@ The key environment variables are:
 | `SERVER_PORT` | HTTP port | `8000` |
 | `DATABASE_PATH` | SQLite database path | `config/bragibooks.db` |
 | `M4B_MERGE_BINARY` | `m4b-merge` executable name or path | `m4b-merge` |
-| `API_KEY_API_KEY` | Optional AudiobookDB API key | empty |
+| `API_KEY_API_KEY` | Optional AudiobookDB API key. The Settings page shows whether a key is set, whether this variable overrides a saved key, and AudiobookDB's last response to it | empty |
 | `API_KEY_BASE_URL` | AudiobookDB API base URL | `https://audiobookdb.org/api` |
 | `DIRECTORIES_INPUT_DIR` | Source audiobook directory | unset |
 | `DIRECTORIES_OUTPUT_DIR` | Destination directory for processed books | unset |

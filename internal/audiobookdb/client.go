@@ -24,6 +24,71 @@ type Client struct {
 
 	csrfMu  sync.Mutex
 	csrfTok string
+
+	// keyStatus is held by pointer so a replacement client built for the
+	// same key can share it (see KeepKeyStatus).
+	keyStatus *keyTracker
+}
+
+// Key states reported by KeyStatus.
+const (
+	KeyStateUnused      = "unused"
+	KeyStateAccepted    = "accepted"
+	KeyStateRejected    = "rejected"
+	KeyStateRateLimited = "rate_limited"
+)
+
+// KeyStatus is the outcome of the most recent request that sent the API key
+// and got an HTTP response. State is "unused" until such a response arrives.
+type KeyStatus struct {
+	State      string     `json:"state"`
+	StatusCode int        `json:"status_code,omitempty"`
+	At         *time.Time `json:"at,omitempty"`
+}
+
+// keyTracker is the mutex-guarded holder of a client's KeyStatus.
+type keyTracker struct {
+	mu     sync.Mutex
+	status KeyStatus
+}
+
+// record updates the status from the HTTP status code of a response to a
+// request that carried the key. 401/403 mean the key was refused and 429 that
+// it hit its rate limit. A 5xx says nothing about the key, so the previous
+// status stays. Any other code (a 404 included) means the key passed auth.
+func (t *keyTracker) record(code int) {
+	var state string
+	switch {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		state = KeyStateRejected
+	case code == http.StatusTooManyRequests:
+		state = KeyStateRateLimited
+	case code >= 500:
+		return
+	default:
+		state = KeyStateAccepted
+	}
+	now := time.Now()
+	t.mu.Lock()
+	t.status = KeyStatus{State: state, StatusCode: code, At: &now}
+	t.mu.Unlock()
+}
+
+// KeyStatus returns the outcome of the last request that sent the API key.
+func (c *Client) KeyStatus() KeyStatus {
+	c.keyStatus.mu.Lock()
+	defer c.keyStatus.mu.Unlock()
+	return c.keyStatus.status
+}
+
+// KeepKeyStatus makes c share prev's key status when both use the same key,
+// so a settings save that leaves the key unchanged does not reset what the
+// Settings page shows. A nil prev or a different key keeps c's own fresh
+// status.
+func (c *Client) KeepKeyStatus(prev *Client) {
+	if prev != nil && prev.APIKey == c.APIKey {
+		c.keyStatus = prev.keyStatus
+	}
 }
 
 // StatusError carries an upstream HTTP status code and response body.
@@ -64,6 +129,8 @@ func NewClient(apiKey string, baseURL string) *Client {
 	c := &Client{
 		APIKey:  apiKey,
 		baseURL: baseURL,
+
+		keyStatus: &keyTracker{status: KeyStatus{State: KeyStateUnused}},
 	}
 	c.http = &http.Client{
 		Timeout: 30 * time.Second,
@@ -129,6 +196,12 @@ func (c *Client) do(ctx context.Context, req *http.Request, v interface{}) error
 		return fmt.Errorf("audiobookdb request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	// Record the outcome before reading the body: the status line is all the
+	// key check needs. Only requests that sent the key count; the keyless
+	// CSRF prime in csrfToken never reaches here.
+	if c.APIKey != "" {
+		c.keyStatus.record(resp.StatusCode)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

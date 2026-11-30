@@ -196,9 +196,23 @@ export interface StatusCounts {
 	};
 }
 
+/** Outcome of the last request that sent the AudiobookDB API key. */
+export interface AudiobookDBKeyStatus {
+	state: 'unused' | 'accepted' | 'rejected' | 'rate_limited';
+	status_code?: number;
+	/** RFC 3339 time of the response; absent while state is unused. */
+	at?: string;
+}
+
 export interface Settings {
 	audiobookdb_api_key?: string;
 	audiobookdb_base_url?: string;
+	/** True when a key is saved or supplied by API_KEY_API_KEY. The key itself is never returned. */
+	audiobookdb_api_key_set?: boolean;
+	/** True while API_KEY_API_KEY overrides any key saved here. */
+	audiobookdb_api_key_env_managed?: boolean;
+	/** AudiobookDB's last response to the key since the server started or the key changed. */
+	audiobookdb_api_key_status?: AudiobookDBKeyStatus;
 	m4b_merge_binary: string;
 	input_dir: string;
 	output_dir: string;

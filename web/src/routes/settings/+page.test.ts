@@ -546,3 +546,131 @@ describe('settings invalid output profiles repair list', () => {
 		expect(target.textContent).not.toContain('Wide');
 	});
 });
+
+// The API key field never receives the key: it renders from the three
+// audiobookdb_api_key_* fields the server reports, and a save copies them
+// back from the PUT response.
+describe('settings AudiobookDB API key status', () => {
+	let target: HTMLElement;
+	let component: Record<string, any>;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		getMock.mockReset();
+		putMock.mockReset();
+		engineCaps.set({
+			field_policies: { scalar_fields: ['title'] },
+			path_tokens: [
+				{ name: 'title', value: 'title', example: 'The Book' },
+				{ name: 'author', value: 'author', example: 'The Author' }
+			]
+		});
+		target = document.createElement('div');
+		document.body.appendChild(target);
+	});
+
+	afterEach(() => {
+		unmount(component);
+		target.remove();
+		vi.useRealTimers();
+	});
+
+	async function mountWithKey(overrides: Partial<Settings>) {
+		getMock.mockImplementation(async (path: string) => {
+			if (path === '/settings') return { ...settingsFixture(), ...overrides };
+			if (path === '/output-profiles') return { profiles: [] };
+			return {};
+		});
+		component = mount(SettingsPage, { target });
+		flushSync();
+		await vi.advanceTimersByTimeAsync(250); // delayedLoad
+	}
+
+	const keyInput = () => target.querySelector<HTMLInputElement>('#audiobookdb_api_key')!;
+	const keyText = () => target.querySelector('#audiobookdb_api_key_status')!.textContent ?? '';
+
+	it('renders the field disabled with the env text when API_KEY_API_KEY manages it', async () => {
+		await mountWithKey({ audiobookdb_api_key_set: true, audiobookdb_api_key_env_managed: true });
+		expect(keyInput().disabled).toBe(true);
+		expect(keyText()).toContain(
+			'Set by the API_KEY_API_KEY environment variable, which overrides any key saved here.'
+		);
+	});
+
+	it('shows the saved placeholder and the accepted status for a saved key', async () => {
+		await mountWithKey({
+			audiobookdb_api_key_set: true,
+			audiobookdb_api_key_env_managed: false,
+			audiobookdb_api_key_status: { state: 'accepted', status_code: 200, at: '2026-01-02T03:04:05Z' }
+		});
+		expect(keyInput().disabled).toBe(false);
+		expect(keyInput().placeholder).toBe('Saved key hidden. Enter a new key to replace it.');
+		expect(keyText()).toContain('A key is saved.');
+		expect(keyText()).toContain('Last used');
+		expect(keyText()).toContain('accepted by AudiobookDB.');
+	});
+
+	it('shows the status code for a rejected key', async () => {
+		await mountWithKey({
+			audiobookdb_api_key_set: true,
+			audiobookdb_api_key_status: { state: 'rejected', status_code: 401, at: '2026-01-02T03:04:05Z' }
+		});
+		expect(keyText()).toContain('AudiobookDB rejected this key (401)');
+		expect(keyText()).toContain('Check that it was copied in full, or generate a new one.');
+	});
+
+	it('shows the rate-limited and unused states', async () => {
+		await mountWithKey({
+			audiobookdb_api_key_set: true,
+			audiobookdb_api_key_status: { state: 'rate_limited', status_code: 429, at: '2026-01-02T03:04:05Z' }
+		});
+		expect(keyText()).toContain('AudiobookDB rate-limited this key (429)');
+		unmount(component);
+		await mountWithKey({
+			audiobookdb_api_key_set: true,
+			audiobookdb_api_key_status: { state: 'unused' }
+		});
+		expect(keyText()).toContain('Not used yet since the server started or the key changed.');
+	});
+
+	it('shows the anonymous-rate-limit text when no key is set', async () => {
+		await mountWithKey({ audiobookdb_api_key_set: false, audiobookdb_api_key_env_managed: false });
+		expect(keyInput().placeholder).toBe('Optional');
+		expect(keyText()).toContain('No key saved. Requests use anonymous rate limits.');
+		expect(keyText()).not.toContain('Not used yet');
+	});
+
+	it('copies the status from the PUT response and clears the typed key', async () => {
+		await mountWithKey({ audiobookdb_api_key_set: false });
+		const bodies: Record<string, unknown>[] = [];
+		putMock.mockImplementation(async (_path: string, body: Record<string, unknown>) => {
+			bodies.push(JSON.parse(JSON.stringify(body)));
+			return {
+				...settingsFixture(),
+				audiobookdb_api_key_set: true,
+				audiobookdb_api_key_env_managed: false,
+				audiobookdb_api_key_status: { state: 'unused' }
+			};
+		});
+		keyInput().value = 'typed-key';
+		keyInput().dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		const save = () =>
+			[...target.querySelectorAll<HTMLButtonElement>('button')]
+				.find((b) => b.textContent?.includes('Save settings'))!
+				.click();
+
+		save();
+		await vi.advanceTimersByTimeAsync(0);
+		flushSync();
+		expect(bodies[0].audiobookdb_api_key).toBe('typed-key');
+		expect(keyInput().value).toBe('');
+		expect(keyInput().placeholder).toBe('Saved key hidden. Enter a new key to replace it.');
+		expect(keyText()).toContain('A key is saved.');
+		expect(keyText()).toContain('Not used yet');
+
+		save();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(bodies[1]).not.toHaveProperty('audiobookdb_api_key');
+	});
+});

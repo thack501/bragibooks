@@ -374,6 +374,15 @@ func (cm *ConfigManager) APIEndpointEnvManaged() bool {
 	return os.Getenv("SERVER_API_ENDPOINT_ENABLED") != ""
 }
 
+// APIKeyEnvManaged reports whether API_KEY_API_KEY is set (to any non-empty
+// value). Env beats the settings stores in the documented precedence, so
+// while it is set the AudiobookDB key is deployment-managed: the settings
+// save ignores a key from the UI and the UI renders the field read-only.
+// Uses the loader's own env-name resolution (hasEnv) so the two cannot drift.
+func (cm *ConfigManager) APIKeyEnvManaged() bool {
+	return hasEnv("api_key.api_key")
+}
+
 // MetadataEnvManaged reports whether PROCESSING_METADATA_FIELDS and/or
 // PROCESSING_METADATA_CHAPTERS pin the per-field write selection
 // deployment-side. Env beats the settings stores in the documented
@@ -850,7 +859,7 @@ func overrideKey(target, yamlOnly *Config, key string) {
 	case "m4b_merge.binary":
 		target.M4bMerge.Binary = yamlOnly.M4bMerge.Binary
 	// APIKey — the API key persists to the YAML file via settings saves,
-	// so it is honored here (env BRAGI_API_KEY_API_KEY keeps priority).
+	// so it is honored here (env API_KEY_API_KEY keeps priority).
 	case "api_key.api_key":
 		target.APIKey.APIKey = yamlOnly.APIKey.APIKey
 	case "api_key.base_url":

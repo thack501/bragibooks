@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -244,5 +245,110 @@ func TestGetBookByASINRejectsInvalidASIN(t *testing.T) {
 		if _, err := c.GetBookByASIN(context.Background(), asin); !errors.Is(err, ErrInvalidASIN) {
 			t.Errorf("GetBookByASIN(%q) err = %v; want ErrInvalidASIN", asin, err)
 		}
+	}
+}
+
+// newStatusServer answers every request with the given status code.
+func newStatusServer(t *testing.T, code int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestKeyStatusTransitions covers what each upstream status does to the
+// recorded key outcome: auth failures and rate limits are recorded, a 404
+// still proves the key passed auth, and a 5xx says nothing about the key.
+func TestKeyStatusTransitions(t *testing.T) {
+	t.Setenv("BRAGIBOOKS_ALLOW_LOCAL_ADB", "1")
+	cases := []struct {
+		code  int
+		state string
+	}{
+		{http.StatusOK, KeyStateAccepted},
+		{http.StatusNotFound, KeyStateAccepted},
+		{http.StatusUnauthorized, KeyStateRejected},
+		{http.StatusForbidden, KeyStateRejected},
+		{http.StatusTooManyRequests, KeyStateRateLimited},
+		{http.StatusInternalServerError, KeyStateUnused},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%d", tc.code), func(t *testing.T) {
+			srv := newStatusServer(t, tc.code)
+			c := NewClient("k", srv.URL)
+			if got := c.KeyStatus(); got.State != KeyStateUnused || got.At != nil {
+				t.Fatalf("fresh status = %+v, want unused with no time", got)
+			}
+			_, _ = c.GetBook(context.Background(), "1", "")
+			got := c.KeyStatus()
+			if got.State != tc.state {
+				t.Fatalf("state after %d = %q, want %q", tc.code, got.State, tc.state)
+			}
+			if tc.state != KeyStateUnused && (got.StatusCode != tc.code || got.At == nil) {
+				t.Errorf("status = %+v, want code %d and a time", got, tc.code)
+			}
+		})
+	}
+}
+
+// TestKeyStatus5xxKeepsPreviousOutcome checks a 5xx leaves an earlier
+// recorded outcome in place rather than resetting it.
+func TestKeyStatus5xxKeepsPreviousOutcome(t *testing.T) {
+	t.Setenv("BRAGIBOOKS_ALLOW_LOCAL_ADB", "1")
+	var code atomic.Int32
+	code.Store(http.StatusUnauthorized)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(code.Load()))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient("k", srv.URL)
+	_, _ = c.GetBook(context.Background(), "1", "")
+	code.Store(http.StatusBadGateway)
+	_, _ = c.GetBook(context.Background(), "1", "")
+	if got := c.KeyStatus(); got.State != KeyStateRejected || got.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %+v, want the earlier 401 rejection kept", got)
+	}
+}
+
+// TestKeyStatusIgnoresKeylessRequests checks a request that sent no key
+// (and so says nothing about one) is not recorded.
+func TestKeyStatusIgnoresKeylessRequests(t *testing.T) {
+	t.Setenv("BRAGIBOOKS_ALLOW_LOCAL_ADB", "1")
+	srv := newStatusServer(t, http.StatusOK)
+	c := NewClient("", srv.URL)
+	_, _ = c.GetBook(context.Background(), "1", "")
+	if got := c.KeyStatus(); got.State != KeyStateUnused {
+		t.Fatalf("keyless status = %+v, want unused", got)
+	}
+}
+
+// TestKeepKeyStatus checks a replacement client shares the previous status
+// only when the key is unchanged, and tolerates a nil previous client.
+func TestKeepKeyStatus(t *testing.T) {
+	t.Setenv("BRAGIBOOKS_ALLOW_LOCAL_ADB", "1")
+	srv := newStatusServer(t, http.StatusOK)
+	prev := NewClient("k", srv.URL)
+	_, _ = prev.GetBook(context.Background(), "1", "")
+
+	same := NewClient("k", srv.URL)
+	same.KeepKeyStatus(prev)
+	if got := same.KeyStatus(); got.State != KeyStateAccepted {
+		t.Errorf("same key: state = %q, want accepted carried over", got.State)
+	}
+
+	changed := NewClient("other", srv.URL)
+	changed.KeepKeyStatus(prev)
+	if got := changed.KeyStatus(); got.State != KeyStateUnused {
+		t.Errorf("changed key: state = %q, want unused", got.State)
+	}
+
+	fresh := NewClient("k", srv.URL)
+	fresh.KeepKeyStatus(nil)
+	if got := fresh.KeyStatus(); got.State != KeyStateUnused {
+		t.Errorf("nil prev: state = %q, want unused", got.State)
 	}
 }

@@ -1105,3 +1105,110 @@ exit 0
 		t.Fatalf("swap with only supported schemes = %d, want 200 — %s", code, body)
 	}
 }
+
+// TestUpdateSettingsEnvKeyStaysLive pins the documented precedence (env over
+// the settings stores) for the AudiobookDB key: a PUT carrying a different
+// key while API_KEY_API_KEY is set must not replace the live client's key,
+// and neither GET nor PUT may ever return a key value.
+func TestUpdateSettingsEnvKeyStaysLive(t *testing.T) {
+	const envKey = "env-secret-key-value"
+	const typedKey = "typed-secret-key-value"
+	t.Setenv("API_KEY_API_KEY", envKey)
+	h := newTestSettingsHandler(t)
+
+	rec := doPutSettings(t, h, fmt.Sprintf(`{"audiobookdb_api_key":%q}`, typedKey))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if h.getAudiobookDB().APIKey != envKey {
+		t.Fatalf("live client key differs from the env key after a PUT with another key")
+	}
+	if h.svc.Config.Config().APIKey.APIKey != envKey {
+		t.Fatalf("live config key differs from the env key after a PUT with another key")
+	}
+	var put map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &put); err != nil {
+		t.Fatalf("PUT: decode: %v", err)
+	}
+	if put["audiobookdb_api_key_env_managed"] != true || put["audiobookdb_api_key_set"] != true {
+		t.Errorf("PUT flags env_managed=%v set=%v, want both true", put["audiobookdb_api_key_env_managed"], put["audiobookdb_api_key_set"])
+	}
+
+	getRec := httptest.NewRecorder()
+	h.GetSettings(getRec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	var got map[string]any
+	if err := json.Unmarshal(getRec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("GET: decode: %v", err)
+	}
+	if got["audiobookdb_api_key_env_managed"] != true || got["audiobookdb_api_key_set"] != true {
+		t.Errorf("GET flags env_managed=%v set=%v, want both true", got["audiobookdb_api_key_env_managed"], got["audiobookdb_api_key_set"])
+	}
+	for name, body := range map[string]string{"PUT": rec.Body.String(), "GET": getRec.Body.String()} {
+		if strings.Contains(body, envKey) || strings.Contains(body, typedKey) {
+			t.Errorf("%s response contains a key value", name)
+		}
+	}
+}
+
+// TestUpdateSettingsSavedKeyReporting covers the non-env path: a saved key
+// is applied, reported as set (never echoed), keeps its status across a save
+// that leaves the key alone, and a save that changes it starts again.
+func TestUpdateSettingsSavedKeyReporting(t *testing.T) {
+	const savedKey = "saved-secret-key-value"
+	t.Setenv("API_KEY_API_KEY", "")
+	t.Setenv("BRAGIBOOKS_ALLOW_LOCAL_ADB", "1")
+	h := newTestSettingsHandler(t)
+
+	get := func() (map[string]any, string) {
+		rec := httptest.NewRecorder()
+		h.GetSettings(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("GET: decode: %v", err)
+		}
+		return m, rec.Body.String()
+	}
+	if m, _ := get(); m["audiobookdb_api_key_set"] != false || m["audiobookdb_api_key_env_managed"] != false {
+		t.Fatalf("before save: set=%v env_managed=%v, want both false", m["audiobookdb_api_key_set"], m["audiobookdb_api_key_env_managed"])
+	}
+
+	rec := doPutSettings(t, h, fmt.Sprintf(`{"audiobookdb_api_key":%q}`, savedKey))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if h.getAudiobookDB().APIKey != savedKey {
+		t.Fatalf("saved key was not applied to the live client")
+	}
+	m, body := get()
+	if m["audiobookdb_api_key_set"] != true || m["audiobookdb_api_key_env_managed"] != false {
+		t.Errorf("after save: set=%v env_managed=%v, want true/false", m["audiobookdb_api_key_set"], m["audiobookdb_api_key_env_managed"])
+	}
+	if status, _ := m["audiobookdb_api_key_status"].(map[string]any); status["state"] != "unused" {
+		t.Errorf("status = %v, want unused", m["audiobookdb_api_key_status"])
+	}
+	if strings.Contains(body, savedKey) || strings.Contains(rec.Body.String(), savedKey) {
+		t.Errorf("a response contains the saved key value")
+	}
+
+	// Record an outcome on the live client, then save with the key unchanged.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	probe := audiobookdb.NewClient(savedKey, srv.URL)
+	probe.KeepKeyStatus(h.getAudiobookDB())
+	h.svc.AudiobookDB.Store(probe)
+	_, _ = probe.GetBook(t.Context(), "1", "")
+	if rec := doPutSettings(t, h, `{"file_mode":"move"}`); rec.Code != http.StatusOK {
+		t.Fatalf("unrelated PUT: status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	if st := h.getAudiobookDB().KeyStatus(); st.State != "rejected" {
+		t.Errorf("status after an unrelated save = %q, want rejected kept", st.State)
+	}
+	if rec := doPutSettings(t, h, `{"audiobookdb_api_key":"another-key"}`); rec.Code != http.StatusOK {
+		t.Fatalf("key-change PUT: status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	if st := h.getAudiobookDB().KeyStatus(); st.State != "unused" {
+		t.Errorf("status after a key change = %q, want unused", st.State)
+	}
+}

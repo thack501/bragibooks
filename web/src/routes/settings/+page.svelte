@@ -5,6 +5,7 @@
 	import { parseParts, validateScheme, trimSegment } from '#lib/scheme.js';
 	import { getEngineCapabilities, refreshEngineCapabilities } from '#lib/engineCapabilities.svelte.js';
 	import type { Settings, OutputProfile, IndexStatus, IndexState } from '#lib/types.js';
+	import { formatJobTime } from '#lib/datetime.js';
 	import { delayedLoad, type DelayedLoadState } from '#lib/delayedLoad.svelte.js';
 	import { toCleanedError, type CleanedAdbError } from '#lib/adbError.js';
 	import { Save, FolderOpen, Check, Copy, Plus } from '@lucide/svelte';
@@ -254,6 +255,10 @@
 	// saves of the pinned value, so render those controls read-only.
 	const fieldsPinned = $derived(!!settings?.metadata_fields_pinned);
 	const chaptersPinned = $derived(!!settings?.metadata_chapters_pinned);
+	// API_KEY_API_KEY outranks a key saved here the same way: the server drops
+	// the typed key, so the field renders read-only.
+	const keyEnvManaged = $derived(!!settings?.audiobookdb_api_key_env_managed);
+	const keyStatus = $derived(settings?.audiobookdb_api_key_status);
 	const chapterPolicy = $derived(settings?.metadata_chapters || 'write');
 	function fieldChecked(field: string): boolean {
 		return selectionDefault || selectedFields.includes(field);
@@ -336,6 +341,13 @@
 			if (updated) {
 				settings.bragibooks_version = updated.bragibooks_version;
 				settings.m4b_merge_version = updated.m4b_merge_version;
+				settings.audiobookdb_api_key_set = updated.audiobookdb_api_key_set;
+				settings.audiobookdb_api_key_env_managed = updated.audiobookdb_api_key_env_managed;
+				settings.audiobookdb_api_key_status = updated.audiobookdb_api_key_status;
+				// The typed key is saved now: drop the draft (undefined, not
+				// "", which would save an empty key) so the field shows the
+				// saved placeholder and later saves omit the key.
+				settings.audiobookdb_api_key = undefined;
 				// An engine-binary swap in this save re-derives the
 				// invalid-profile list server-side; copy it so the repair
 				// list tracks the live engine (the PUT response carries it
@@ -1199,8 +1211,44 @@
 			<h2 class="settings-section__title" id="settings-audiobookdb">AudiobookDB</h2>
 			<div class="settings-field">
 				<label for="audiobookdb_api_key" class="settings-label">API key</label>
-				<input id="audiobookdb_api_key" type="password" bind:value={settings.audiobookdb_api_key} placeholder="Optional" />
+				<input
+					id="audiobookdb_api_key"
+					type="password"
+					bind:value={settings.audiobookdb_api_key}
+					placeholder={settings.audiobookdb_api_key_set && !keyEnvManaged ? 'Saved key hidden. Enter a new key to replace it.' : 'Optional'}
+					disabled={keyEnvManaged}
+					aria-describedby="audiobookdb_api_key_status"
+				/>
 				<p class="settings-help">Optional key for better rate limits on audiobookdb.org.</p>
+				<div id="audiobookdb_api_key_status">
+					{#if keyEnvManaged}
+						<p class="settings-help">
+							Set by the API_KEY_API_KEY environment variable, which overrides any key saved here.
+						</p>
+					{:else if settings.audiobookdb_api_key_set}
+						<p class="settings-help">A key is saved.</p>
+					{:else}
+						<p class="settings-help">No key saved. Requests use anonymous rate limits.</p>
+					{/if}
+					{#if settings.audiobookdb_api_key_set}
+						{#if keyStatus?.state === 'accepted'}
+							<p class="settings-help key-status key-status--ok">
+								Last used {formatJobTime(keyStatus.at)}: accepted by AudiobookDB.
+							</p>
+						{:else if keyStatus?.state === 'rejected'}
+							<p class="settings-help key-status key-status--bad">
+								AudiobookDB rejected this key ({keyStatus.status_code}) at {formatJobTime(keyStatus.at)}.
+								Check that it was copied in full, or generate a new one.
+							</p>
+						{:else if keyStatus?.state === 'rate_limited'}
+							<p class="settings-help key-status key-status--warn">
+								AudiobookDB rate-limited this key (429) at {formatJobTime(keyStatus.at)}.
+							</p>
+						{:else}
+							<p class="settings-help">Not used yet since the server started or the key changed.</p>
+						{/if}
+					{/if}
+				</div>
 				<details class="apikey-help">
 					<summary class="apikey-help__summary">How to get an API key</summary>
 					<ol class="apikey-help__steps">
@@ -1828,6 +1876,18 @@
 
 	.settings-help code {
 		overflow-wrap: anywhere;
+	}
+
+	.key-status--ok {
+		color: var(--state-green);
+	}
+
+	.key-status--bad {
+		color: var(--state-red);
+	}
+
+	.key-status--warn {
+		color: var(--state-amber);
 	}
 
 	.settings-help--status {
