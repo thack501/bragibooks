@@ -32,7 +32,9 @@ COPY --from=builder /build/bragibooks /usr/local/bin/
 # people tokens (verified at startup via --capabilities, not the version
 # string alone).
 # Pinned to the multi-arch INDEX digest, not an architecture manifest digest.
-COPY --from=ghcr.io/djdembeck/m4b-merge:v2.3.1@sha256:ed1cb71a6dfc8e63886f24a584084d15b9af5095363dbaaad3355a97b9f6165a /usr/local/bin/m4b-merge /usr/local/bin/
+# NAS deploy branch: engine from thack501/m4b-merge develop (325c125): v2.3.1 plus the openat2 fallback
+# (djdembeck/m4b-merge#515) and the multi-mdat write fix (saecki/mp4ameta#44). Not for upstream.
+COPY --from=ghcr.io/thack501/m4b-merge@sha256:7a09d1eed55010835b61fe9ab4a6075f83a609bc53e1a8212d3620c709be51dd /usr/local/bin/m4b-merge /usr/local/bin/
 COPY docker/entrypoint.sh /usr/local/bin/bragibooks-entrypoint
 RUN chmod 0755 /usr/local/bin/bragibooks-entrypoint
 # The image runs as root by default (matching the legacy image); the
