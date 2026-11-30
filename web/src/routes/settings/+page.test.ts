@@ -546,3 +546,102 @@ describe('settings invalid output profiles repair list', () => {
 		expect(target.textContent).not.toContain('Wide');
 	});
 });
+
+describe('settings save result', () => {
+	let target: HTMLElement;
+	let component: Record<string, any>;
+
+	function saveStatus(): string {
+		return target.querySelector('.settings-save__status')?.textContent?.trim() ?? '';
+	}
+
+	async function clickSave() {
+		const save = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+			(b) => b.textContent?.includes('Save settings')
+		);
+		if (!save) throw new Error('Save settings button not rendered');
+		save.click();
+		await vi.advanceTimersByTimeAsync(0);
+	}
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		getMock.mockReset();
+		putMock.mockReset();
+		engineCaps.set({
+			field_policies: { scalar_fields: ['title'] },
+			path_tokens: [
+				{ name: 'title', value: 'title', example: 'The Book' },
+				{ name: 'author', value: 'author', example: 'The Author' }
+			]
+		});
+		getMock.mockImplementation(async (path: string) => {
+			if (path === '/settings') return settingsFixture();
+			if (path === '/output-profiles') return { profiles: [] };
+			return {};
+		});
+		putMock.mockResolvedValue(settingsFixture());
+		target = document.createElement('div');
+		document.body.appendChild(target);
+	});
+
+	afterEach(() => {
+		unmount(component);
+		target.remove();
+		vi.useRealTimers();
+	});
+
+	async function mountPage() {
+		component = mount(SettingsPage, { target });
+		flushSync();
+		await vi.advanceTimersByTimeAsync(250); // delayedLoad
+	}
+
+	it('confirms a successful save beside the Save button, then clears it', async () => {
+		await mountPage();
+		expect(saveStatus()).toBe('');
+
+		await clickSave();
+		expect(putMock).toHaveBeenCalledWith('/settings', expect.anything());
+		expect(saveStatus()).toBe('Settings saved.');
+
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(saveStatus()).toBe('');
+	});
+
+	it('restarts the confirmation window on a second save', async () => {
+		await mountPage();
+		await clickSave();
+		await vi.advanceTimersByTimeAsync(2000);
+		await clickSave();
+		// The first save's timer would have cleared the status here.
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(saveStatus()).toBe('Settings saved.');
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(saveStatus()).toBe('');
+	});
+
+	it('reports a failed save beside the Save button', async () => {
+		putMock.mockRejectedValue(new Error('save config: disk full'));
+		await mountPage();
+
+		await clickSave();
+		expect(saveStatus()).toBe('Settings not saved.');
+		// A failure stays until the next attempt; it is not auto-cleared.
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(saveStatus()).toBe('Settings not saved.');
+	});
+
+	it('explains a save blocked by field validation instead of doing nothing', async () => {
+		getMock.mockImplementation(async (path: string) => {
+			if (path === '/settings') return { ...settingsFixture(), input_dir: '' };
+			if (path === '/output-profiles') return { profiles: [] };
+			return {};
+		});
+		await mountPage();
+
+		await clickSave();
+		expect(putMock).not.toHaveBeenCalled();
+		expect(saveStatus()).toBe('Settings not saved. Fix the highlighted fields above.');
+	});
+});

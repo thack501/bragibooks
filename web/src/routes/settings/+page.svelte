@@ -45,6 +45,13 @@
 	let saving = $state(false);
 	let saved = $state(false);
 	let saveError = $state<CleanedAdbError | null>(null);
+	// Set when client-side validation stops a save. The field errors
+	// render beside their fields, which can be far above the Save button,
+	// so the save bar says why nothing happened.
+	let saveBlocked = $state(false);
+	// The pending "saved" auto-clear. A second save inside the window
+	// restarts it, so the earlier timer must not clear the newer result.
+	let savedTimer: ReturnType<typeof setTimeout> | undefined;
 	// The last binary value the SERVER confirmed. Initialized from the
 	// loaded settings and updated only from successful saves: the draft
 	// (settings.m4b_merge_binary) is mutated by the input before the save,
@@ -326,11 +333,13 @@
 	async function save(e: Event) {
 		e.preventDefault();
 		if (!settings) return;
-		if (!runValidation()) return;
-
-		saving = true;
+		clearTimeout(savedTimer);
 		saved = false;
 		saveError = null;
+		saveBlocked = !runValidation();
+		if (saveBlocked) return;
+
+		saving = true;
 		try {
 			const updated = await put<Settings>('/settings', settings);
 			if (updated) {
@@ -360,7 +369,7 @@
 			}
 			serverConfirmedBinary = binary;
 			saved = true;
-			setTimeout(() => (saved = false), 3000);
+			savedTimer = setTimeout(() => (saved = false), 3000);
 		} catch (e) {
 			saveError = toCleanedError(e);
 		} finally {
@@ -786,21 +795,6 @@
 			<span class="block text-xs opacity-80 mt-1">{dl.error.message}</span>
 			<ErrorDetail raw={dl.error.raw} />
 		</Alert>
-	</div>
-{/if}
-
-{#if saveError}
-	<div class="mb-6">
-		<Alert variant="error">
-			{saveError.message}
-			<ErrorDetail raw={saveError.raw} />
-		</Alert>
-	</div>
-{/if}
-
-{#if saved}
-	<div class="mb-6" role="status" aria-live="polite">
-		<Alert variant="success">Settings saved.</Alert>
 	</div>
 {/if}
 
@@ -1394,19 +1388,40 @@
 		</section>
 
 		<!-- Save — the status region sits after the button and stays mounted in
-		     both states, so the button never moves or changes width while saving. -->
+		     every state, so the button never moves or changes width while saving.
+		     The save result renders here, beside the button the user pressed,
+		     not at the top of a long form where it would be scrolled out of view. -->
 		<div class="settings-save">
 			<Button variant="primary" type="submit" disabled={saving} aria-busy={saving}>
 				<Save class="h-4 w-4" aria-hidden="true" />
 				Save settings
 			</Button>
-			<span class="settings-save__status" aria-live="polite">
+			<span
+				class="settings-save__status"
+				class:settings-save__status--ok={saved}
+				class:settings-save__status--error={saveError || saveBlocked}
+				aria-live="polite"
+			>
 				{#if saving}
 					<Spinner size="1rem" />
 					Saving…
+				{:else if saved}
+					<Check class="h-4 w-4" aria-hidden="true" />
+					Settings saved.
+				{:else if saveError}
+					Settings not saved.
+				{:else if saveBlocked}
+					Settings not saved. Fix the highlighted fields above.
 				{/if}
 			</span>
 		</div>
+		<!-- Below the bar, so a failure never pushes the button down. -->
+		{#if saveError}
+			<Alert variant="error">
+				{saveError.message}
+				<ErrorDetail raw={saveError.raw} />
+			</Alert>
+		{/if}
 	</form>
 
 	<DirPicker
@@ -1923,6 +1938,14 @@
 		font-size: 0.8rem;
 		color: var(--text-secondary);
 		font-weight: 500;
+	}
+
+	.settings-save__status--ok {
+		color: var(--state-green);
+	}
+
+	.settings-save__status--error {
+		color: var(--state-red);
 	}
 
 	/* Narrow screens */
